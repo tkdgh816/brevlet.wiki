@@ -84,7 +84,7 @@ public ShortenUrlService(ShortenUrlRepository repo, ShortenUrlKeyGenerator gen, 
 - DB는 나노초 대신 마이크로초(`DATETIME(6)`)까지만 저장한다. 저장 후 읽은 값이 달라질 수 있어, 비교 테스트에서는 정밀도를 맞춘다. (MySQL 페이지에서 자세히 다룬다)
 - 서버 여러 대에서 시계가 어긋나면 같은 시각을 서로 다르게 볼 수 있다. 지금은 단일 인스턴스라 고려하지 않는다.
 
-## 5. 남은 고민 / 확인 필요
+## 5. 남은 고민
 
 - `Instant`의 JSON 직렬화 형식 (Spring Boot 4의 Jackson 기본 동작)
 - 경계 해석: `now == expiresAt`일 때 만료로 보는 현재 기준이 요구사항("만료 시각 이후")과 일치하는지
