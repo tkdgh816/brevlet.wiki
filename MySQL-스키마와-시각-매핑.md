@@ -29,7 +29,7 @@ CREATE TABLE shorten_urls (
 ### 키 컬럼의 콜레이션
 키는 대문자와 소문자를 모두 쓰는 Base56(`23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz`)이라 **대소문자를 구분**해야 한다. MySQL의 기본 콜레이션은 대소문자를 구분하지 않아서 `Ab2...`와 `ab2...`를 같은 키로 보고, 중복 오류가 나거나 엉뚱한 행이 조회될 수 있다. 그래서 `ascii_bin`(바이트 비교)을 쓴다. `ascii`는 한 글자가 1바이트라 인덱스도 작다.
 
-> 헷갈리기 쉬운 문자(`0`, `O`, `1`, `l`, `I`)를 뺀 Base56 문자셋이라, 사람이 읽거나 옮겨 적을 때 실수가 줄어든다.
+> 헷갈리기 쉬운 문자(`0`, `1`, `I`, `O`, `l`, `o`)를 뺀 Base56 문자셋이라, 사람이 읽거나 옮겨 적을 때 실수가 줄어든다.
 
 ### 문자셋 오류를 만났을 때
 `COLLATION 'ascii_bin' is not valid for CHARACTER SET 'latin1'`
