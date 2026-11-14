@@ -136,7 +136,7 @@ WHERE deleted_at IS NULL AND expires_at <= :now
 - 의존성은 `spring-boot-starter-jdbc`와 `mysql-connector-j`다.
 - 스키마 변경 이력을 SQL 파일로 관리하려면 Flyway 같은 마이그레이션 도구를 도입한다. 아직은 스키마를 수동으로 만든다. (계획)
 
-## 5. 남은 고민 / 확인 필요
+## 5. 남은 고민
 
 - `delete`는 `Instant`를 `LocalDateTime`으로 변환하지 않고 그대로 파라미터로 넘기고 있다. 드라이버가 `Instant`를 어떻게 처리하는지에 따라 값이 어긋날 수 있어서 `toLocalDateTime`을 거치도록 통일할지 확인
 - 저장 전 `MICROS` 절단 적용 여부와 정밀도 테스트
