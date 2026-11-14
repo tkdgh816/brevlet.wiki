@@ -4,8 +4,6 @@
 
 ## 1. 스키마
 
-> 아래 DDL은 설계 예시다. 실제 사용한 DDL로 교체할 것.
-
 ```sql
 CREATE TABLE shorten_urls (
     shorten_url_key CHAR(8)
@@ -15,8 +13,8 @@ CREATE TABLE shorten_urls (
     expires_at      DATETIME(6) NOT NULL,
     deleted_at      DATETIME(6) NULL,
     PRIMARY KEY (shorten_url_key),
-    INDEX idx_shorten_urls_expires_at (expires_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    INDEX idx_shorten_url_expires_at (deleted_at, expires_at)
+);
 ```
 
 ### 컬럼 설계
@@ -42,8 +40,8 @@ CREATE TABLE shorten_urls (
 - 대안: `COLLATE utf8mb4_bin`만 써도 문자셋이 자동으로 정해진다.
 
 ### 소프트 삭제와 인덱스
-- 정리 작업은 행을 지우지 않고 `deleted_at`만 기록한다. 그래서 행이 남고, 기본 키(유니크)가 그 키를 계속 점유해 재사용이 막힌다.
-- 스케줄러가 `expires_at`으로 만료된 행을 찾으므로 `expires_at`에 인덱스를 둔다. 정리 대상이 `deleted_at IS NULL AND expires_at <= ?`이므로 `(deleted_at, expires_at)` 복합 인덱스가 더 알맞을 수 있다. (확인 필요)
+- 정리 작업은 행을 지우지 않고 `deleted_at`만 기록한다. 그래서 행이 남고, 기본 키가 그 키를 계속 점유해 재사용이 막힌다.
+- 스케줄러가 `deleted_at`과 `expires_at`으로 만료된 행을 찾으므로(정리 대상이 `deleted_at IS NULL AND expires_at <= ?`) `(deleted_at, expires_at)` 복합 인덱스 둬 정리 대상을 빠르게 찾도록 한다.
 
 ## 2. 시각 매핑: `Instant` ↔ `DATETIME`
 
@@ -93,7 +91,7 @@ return ShortenUrl.restore(originalUrl, shortenUrlKey, redirectCount, expiresAt, 
 
 ### 정밀도
 - 컬럼은 마이크로초(`DATETIME(6)`)까지 저장한다. `Instant.now()`는 나노초를 가질 수 있어, 저장 후 읽은 값이 달라질 수 있다.
-- MySQL은 초과 자릿수를 버리지 않고 반올림할 수도 있어서, 저장 전에 `truncatedTo(ChronoUnit.MICROS)`로 직접 자르는 것이 예측 가능하다. (현재 코드는 자르지 않음, 적용 여부 확인 필요)
+- MySQL은 초과 자릿수를 버리지 않고 반올림할 수도 있어서, 저장 전에 `truncatedTo(ChronoUnit.MICROS)`로 직접 자르는 것이 예측 가능하다.
 - 비교 테스트에서는 저장/조회 후 값을 마이크로초로 맞춰서 비교한다.
 
 ## 3. Spring JDBC 사용 방식
@@ -134,13 +132,10 @@ WHERE deleted_at IS NULL AND expires_at <= :now
 
 - `@Profile("prod")`가 붙은 `DatabaseShortenUrlRepository`와 인메모리 구현이 같은 인터페이스를 구현한다.
 - 의존성은 `spring-boot-starter-jdbc`와 `mysql-connector-j`다.
-- 스키마 변경 이력을 SQL 파일로 관리하려면 Flyway 같은 마이그레이션 도구를 도입한다. 아직은 스키마를 수동으로 만든다. (계획)
+- 스키마 변경 이력을 SQL 파일로 관리하려면 Flyway 같은 마이그레이션 도구를 도입한다. 아직은 스키마를 수동으로 만든다.
 
 ## 5. 남은 고민
 
-- `delete`는 `Instant`를 `LocalDateTime`으로 변환하지 않고 그대로 파라미터로 넘기고 있다. 드라이버가 `Instant`를 어떻게 처리하는지에 따라 값이 어긋날 수 있어서 `toLocalDateTime`을 거치도록 통일할지 확인
 - 저장 전 `MICROS` 절단 적용 여부와 정밀도 테스트
-- `(deleted_at, expires_at)` 복합 인덱스 필요 여부
-- Flyway 도입 시점
 - 서버 타임존이 UTC가 아닌 환경(예: 한국 시간대)에서 저장·조회가 같은 값인지 검증
 - 정리 쿼리의 건수 제한 (현재는 한 번에 전부 처리)
