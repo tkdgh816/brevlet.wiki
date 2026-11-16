@@ -1,141 +1,128 @@
 ## 목표
 
-`ShortenUrl`을 MySQL에 저장하고 읽을 때, 도메인의 `Instant`(UTC)와 DB의 `DATETIME`을 어긋남 없이 매핑한다. Spring JDBC(`NamedParameterJdbcTemplate`)를 사용하며, 인메모리 구현과 같은 `ShortenUrlRepository` 인터페이스를 따른다.
+`ShortenUrl`을 Spring JDBC로 저장하고 조회하며, 도메인의 `Instant`와 MySQL `DATETIME(6)` 사이의 UTC 변환 규칙을 명시합니다.
 
-## 1. 스키마
+## 1. 현재 스키마
+
+프로젝트의 `src/main/resources/schema.sql` 기준입니다.
 
 ```sql
 CREATE TABLE shorten_urls (
     shorten_url_key CHAR(8)
         CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-    original_url    VARCHAR(2048) NOT NULL,
-    redirect_count  BIGINT UNSIGNED NOT NULL DEFAULT 0,
-    expires_at      DATETIME(6) NOT NULL,
-    deleted_at      DATETIME(6) NULL,
+    original_url VARCHAR(2048) NOT NULL,
+    redirect_count BIGINT NOT NULL,
+    expires_at DATETIME(6) NULL,
     PRIMARY KEY (shorten_url_key),
-    INDEX idx_shorten_url_expires_at (deleted_at, expires_at)
+    INDEX idx_shorten_url_expires_at (expires_at)
 );
 ```
 
-### 컬럼 설계
-| 컬럼 | 결정 | 이유 |
-|---|---|---|
-| `shorten_url_key` | `CHAR(8)`, 기본 키 | 도메인에 별도 `id`가 없고 키가 이미 유일하다. 기본 키라서 유니크 제약이 자동으로 걸리고, 행을 지우지 않으므로 키 재사용이 막힌다. 길이는 `KEY_LENGTH = 8`과 맞춘다. |
-| `original_url` | `VARCHAR(2048)` | 브라우저가 실질적으로 다루는 길이다. DTO에도 같은 길이 제한을 두면 DB 오류 대신 400으로 막을 수 있다. |
-| `redirect_count` | `BIGINT UNSIGNED`, 기본값 0 | 음수가 될 수 없는 카운터다. |
-| `expires_at` | `DATETIME(6)`, NOT NULL | 기본값이 항상 적용되므로 필수다. |
-| `deleted_at` | `DATETIME(6)`, NULL 허용 | `NULL`이 "삭제되지 않음"이라 도메인의 `deletedAt == null`과 그대로 대응된다. |
+| 컬럼 | 현재 규칙 |
+|---|---|
+| `shorten_url_key` | 8자리 기본 키이며 대소문자를 구분합니다. |
+| `original_url` | 최대 2,048자이며 DTO에도 같은 길이 제한을 둡니다. |
+| `redirect_count` | 부호 있는 `BIGINT`입니다. DB 기본값은 없고 객체 생성 시 0으로 설정해 저장합니다. |
+| `expires_at` | `NULL`이면 만료 없음입니다. 값이 있으면 UTC 기준 시각으로 해석합니다. |
 
-### 키 컬럼의 콜레이션
-키는 대문자와 소문자를 모두 쓰는 Base56(`23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz`)이라 **대소문자를 구분**해야 한다. MySQL의 기본 콜레이션은 대소문자를 구분하지 않아서 `Ab2...`와 `ab2...`를 같은 키로 보고, 중복 오류가 나거나 엉뚱한 행이 조회될 수 있다. 그래서 `ascii_bin`(바이트 비교)을 쓴다. `ascii`는 한 글자가 1바이트라 인덱스도 작다.
+`deleted_at` 컬럼과 소프트 삭제는 없습니다. 만료된 행은 그대로 유지합니다. `expires_at` 인덱스는 존재하지만 현재 저장소에는 만료 목록 조회나 정리 쿼리가 없습니다.
 
-> 헷갈리기 쉬운 문자(`0`, `1`, `I`, `O`, `l`, `o`)를 뺀 Base56 문자셋이라, 사람이 읽거나 옮겨 적을 때 실수가 줄어든다.
+### 키 컬럼의 문자셋과 콜레이션
 
-### 문자셋 오류를 만났을 때
-`COLLATION 'ascii_bin' is not valid for CHARACTER SET 'latin1'`
+키는 대문자와 소문자를 모두 사용하므로 `ascii_bin`으로 구분합니다. 이 컬럼에 대소문자를 구분하지 않는 콜레이션을 쓰면 애플리케이션의 키 규칙과 DB 비교 규칙이 달라질 수 있습니다.
 
-- 원인: `COLLATE ascii_bin`만 쓰고 `CHARACTER SET ascii`를 빼먹으면, 컬럼 문자셋이 DB·테이블 기본값으로 잡힌다. 그 기본값이 `latin1`이면 `ascii_bin`이 그 문자셋의 콜레이션이 아니라고 거부한다.
-- 해결: 컬럼에 `CHARACTER SET ascii COLLATE ascii_bin`을 **둘 다** 적는다.
-- 참고: MySQL 8.0부터 기본 문자셋은 `utf8mb4`다. 그런데 `latin1`이 나왔다면 5.7 이하이거나, 설정 파일 또는 DB 생성 시 문자셋이 지정된 경우다. 확인은 `SHOW VARIABLES LIKE 'character_set_server'`와 `information_schema.schemata`로 한다.
-- 대안: `COLLATE utf8mb4_bin`만 써도 문자셋이 자동으로 정해진다.
+`COLLATION 'ascii_bin' is not valid for CHARACTER SET 'latin1'` 오류는 문자셋과 콜레이션이 맞지 않을 때 발생합니다. 현재 스키마처럼 `CHARACTER SET ascii COLLATE ascii_bin`을 함께 지정합니다. 오류만으로 MySQL 버전을 판단하지 않고 실제 DB·테이블·컬럼 설정을 확인해야 합니다.
 
-### 소프트 삭제와 인덱스
-- 정리 작업은 행을 지우지 않고 `deleted_at`만 기록한다. 그래서 행이 남고, 기본 키가 그 키를 계속 점유해 재사용이 막힌다.
-- 스케줄러가 `deleted_at`과 `expires_at`으로 만료된 행을 찾으므로(정리 대상이 `deleted_at IS NULL AND expires_at <= ?`) `(deleted_at, expires_at)` 복합 인덱스 둬 정리 대상을 빠르게 찾도록 한다.
+## 2. `Instant`와 `DATETIME(6)` 변환
 
-## 2. 시각 매핑: `Instant` ↔ `DATETIME`
+`Instant`는 하나의 시점이고, `DATETIME`은 시간대 정보 없이 날짜와 시각만 저장합니다. 따라서 DB에 저장한 숫자를 어느 시간대 기준으로 읽을지 약속해야 합니다. 프로젝트에서는 UTC를 사용합니다.
 
-### 문제
-`DATETIME`에는 타임존 정보가 없다. `Instant`를 JDBC 드라이버에 그대로 맡기면 변환 방식이 드라이버 버전과 연결 타임존 설정에 좌우된다.
-
-### 해결: 코드에서 UTC `LocalDateTime`으로 직접 변환
 ```java
 private static LocalDateTime toLocalDateTime(Instant instant) {
-    return instant == null ? null : LocalDateTime.ofInstant(instant, ZoneOffset.UTC);
+    return instant == null
+            ? null
+            : LocalDateTime.ofInstant(instant, ZoneOffset.UTC);
 }
 
 private static Instant toInstant(LocalDateTime time) {
-    return time == null ? null : time.toInstant(ZoneOffset.UTC);
+    return time == null
+            ? null
+            : time.toInstant(ZoneOffset.UTC);
 }
 ```
 
-- 저장 시 `Instant` → UTC `LocalDateTime`, 조회 시 `LocalDateTime` → `Instant`.
-- `LocalDateTime`은 드라이버가 값을 그대로 전달하므로, "UTC로 저장한다"가 코드에 명시되고 서버·연결 타임존 설정과 무관하게 같은 값이 들어간다.
-- 변환 메서드를 레포지토리 안 한 곳에 모아 두었다.
+```text
+저장: 2026-11-16T12:00:00Z → 2026-11-16T12:00:00 → DB
+조회: DB의 2026-11-16 12:00:00 → UTC로 해석 → 2026-11-16T12:00:00Z
+```
 
-### 저장: `SqlParameterSource`
-`BeanPropertySqlParameterSource`는 객체의 getter를 그대로 파라미터로 쓰는데, `Instant` 필드는 그대로 넘어간다. 이를 `getValue`를 재정의해서 `Instant`일 때만 변환하는 방식으로 풀었다.
+`LocalDateTime` 자체가 UTC를 뜻하지는 않습니다. 위 코드가 `ZoneOffset.UTC`를 명시했기 때문에 UTC 기준 숫자로 변환합니다. DB에는 시간대가 남지 않으므로 읽을 때도 같은 기준을 적용해야 합니다.
+
+### 저장 파라미터 변환
+
+`BeanPropertySqlParameterSource`로 getter 값을 읽되, `Instant`이면 UTC `LocalDateTime`으로 변환합니다.
 
 ```java
 return new BeanPropertySqlParameterSource(shortenUrl) {
     @Override
-    public Object getValue(String paramName) {
+    public @Nullable Object getValue(String paramName) {
         Object value = super.getValue(paramName);
         return value instanceof Instant instant ? toLocalDateTime(instant) : value;
     }
 };
 ```
 
-- 장점: 파라미터 이름이 도메인 getter 이름과 같고, 필드를 일일이 `addValue`하지 않아도 된다.
-- 한계: 새 시각 필드가 생겨도 자동으로 변환되는 대신, 직접 `MapSqlParameterSource`를 만드는 곳(`deleteExpired` 등)에서는 변환을 잊기 쉽다.
+`expiresAt`이 `null`이면 그대로 전달됩니다. 이 변환은 해당 파라미터 소스에만 적용되므로, 향후 다른 방식으로 시각 파라미터를 추가한다면 같은 UTC 규칙을 적용해야 합니다.
 
-### 조회: `RowMapper`
+### 조회와 객체 복원
+
 ```java
 Instant expiresAt = toInstant(rs.getObject("expires_at", LocalDateTime.class));
-Instant deletedAt = toInstant(rs.getObject("deleted_at", LocalDateTime.class));
-return ShortenUrl.restore(originalUrl, shortenUrlKey, redirectCount, expiresAt, deletedAt);
+return ShortenUrl.restore(originalUrl, shortenUrlKey, redirectCount, expiresAt);
 ```
 
-- `restore(...)`는 DB 값으로 객체를 복원하는 정적 팩토리다. 기존 생성자는 `redirectCount`를 0으로, `deletedAt`을 `null`로 고정하기 때문에 별도로 만들었다.
-- `NULL` 가능한 컬럼은 `getObject(..., LocalDateTime.class)`로 읽어야 `NULL`이 `null`로 온다.
+`restore`는 저장된 횟수까지 복원합니다. 새 객체용 생성자는 횟수를 0으로 초기화하므로 조회 시에는 복원용 팩토리를 사용합니다.
 
 ### 정밀도
-- 컬럼은 마이크로초(`DATETIME(6)`)까지 저장한다. `Instant.now()`는 나노초를 가질 수 있어, 저장 후 읽은 값이 달라질 수 있다.
-- MySQL은 초과 자릿수를 버리지 않고 반올림할 수도 있어서, 저장 전에 `truncatedTo(ChronoUnit.MICROS)`로 직접 자르는 것이 예측 가능하다.
-- 비교 테스트에서는 저장/조회 후 값을 마이크로초로 맞춰서 비교한다.
 
-## 3. Spring JDBC 사용 방식
+`DATETIME(6)`의 6은 시간대가 아니라 소수점 이하 초의 자릿수입니다. `Instant`는 나노초까지, DB 컬럼은 마이크로초까지 표현합니다.
 
-### `queryForObject`와 `Optional`
-`queryForObject`는 결과가 정확히 한 건이라고 가정한다. 0건이면 `EmptyResultDataAccessException`이 나서, 잡아서 `Optional.empty()`로 바꾼다.
+현재는 저장 전에 `truncatedTo(ChronoUnit.MICROS)`를 호출하지 않습니다. 저장 후 값의 정밀도가 달라질 수 있으며, 실제 반올림·절단 동작과 만료 경계에 미치는 영향은 사용하는 MySQL 환경에서 검증해야 합니다.
 
-```java
-try {
-    return Optional.of(jdbcTemplate.queryForObject(sql, params, ROW_MAPPER));
-} catch (EmptyResultDataAccessException e) {
-    return Optional.empty();
-}
-```
+## 3. JDBC 저장과 조회
 
-대안으로 `query(...).stream().findFirst()`나 `JdbcClient`의 `.optional()`이 있다. 키가 기본 키라 결과는 최대 한 건이다.
+### 저장과 키 충돌
 
-### 리다이렉트 수는 원자적 갱신
-처음에는 "조회 → 증가 → 전체 저장" 방식이었는데, 동시에 두 요청이 오면 한쪽 증가가 사라지고(lost update), 정리 작업이 찍은 `deleted_at`을 되돌릴 수도 있다. 그래서 컬럼 하나만 한 문장으로 갱신한다.
+`save`는 `INSERT`만 수행합니다. `DuplicateKeyException`을 도메인의 `ShortenUrlKeyConflictException`으로 바꾸고, 서비스가 최대 5번 키 생성·저장을 시도합니다. 저장 전에 중복 조회를 하는 방식은 현재 사용하지 않습니다.
+
+### 결과가 없을 때
+
+`queryForObject`는 결과가 없으면 `EmptyResultDataAccessException`을 던집니다. 저장소는 이를 `Optional.empty()`로 바꿉니다. 키는 기본 키이므로 조회 결과는 최대 한 건입니다.
+
+### 리다이렉트 횟수 갱신
 
 ```sql
-UPDATE shorten_urls SET redirect_count = redirect_count + 1 WHERE shorten_url_key = :shortenUrlKey
+UPDATE shorten_urls
+SET redirect_count = redirect_count + 1
+WHERE shorten_url_key = :shortenUrlKey;
 ```
 
-`save`는 `INSERT`만 하고, 이후 변경은 필요한 컬럼만 갱신하는 메서드(`increaseRedirectCount`, `delete`, `deleteExpired`)로 나눈 구조다.
+DB가 현재 값에서 증가시키므로, 애플리케이션이 읽은 과거 값을 다시 저장하며 증가분을 덮어쓰는 문제를 피합니다. 다만 조회·만료 판단·횟수 증가 전체가 하나의 원자적 작업인 것은 아닙니다.
 
-### 정리 쿼리의 조건과 도메인 규칙
-```sql
-UPDATE shorten_urls SET deleted_at = :now
-WHERE deleted_at IS NULL AND expires_at <= :now
-```
+`test` 프로필의 메모리 구현은 객체의 `redirectCount++`를 호출합니다. `ConcurrentHashMap`을 사용한다고 객체 내부의 증가까지 원자적이 되는 것은 아니므로 DB 구현과 같은 동시성 보장을 주장하지 않습니다.
 
-- 도메인은 `deletedAt == null && expiresAt.isAfter(now)`일 때 사용 가능이라고 본다. 정리 조건은 그 반대(사용 불가이면서 아직 삭제 표시가 없는 행)다.
-- `expires_at < :now`가 아니라 `<=`여야 `now == expiresAt`인 경계에서 도메인과 어긋나지 않는다.
-- 같은 규칙이 도메인과 SQL 두 곳에 있다. SQL은 성능을 위한 복사본이고, 정본은 도메인이다. 조회 시 판단(도메인)이 막아 주니 정리가 늦어도 안전하다. 둘이 같은 결과를 내는지는 경계 시각 테스트로 고정한다.
+## 4. 프로필과 초기화
 
-## 4. 프로필 구성
+| 프로필 | 저장소 | 설정 |
+|---|---|---|
+| `prod` (기본) | `DatabaseShortenUrlRepository` | MySQL 사용 |
+| `test` | `InMemoryShortenUrlRepository` | DataSource 자동 설정 제외 |
 
-- `@Profile("prod")`가 붙은 `DatabaseShortenUrlRepository`와 인메모리 구현이 같은 인터페이스를 구현한다.
-- 의존성은 `spring-boot-starter-jdbc`와 `mysql-connector-j`다.
-- 스키마 변경 이력을 SQL 파일로 관리하려면 Flyway 같은 마이그레이션 도구를 도입한다. 아직은 스키마를 수동으로 만든다.
+MySQL 기본 주소는 `localhost:3308/shorten_url_management`이며 `DB_USERNAME`, `DB_PASSWORD`로 계정을 설정합니다. 스키마는 초기 DB에 수동 적용합니다. 현재 Flyway 같은 마이그레이션 도구는 없습니다.
 
-## 5. 남은 고민
+## 5. 검증 범위와 후속 검토
 
-- 저장 전 `MICROS` 절단 적용 여부와 정밀도 테스트
-- 서버 타임존이 UTC가 아닌 환경(예: 한국 시간대)에서 저장·조회가 같은 값인지 검증
-- 정리 쿼리의 건수 제한 (현재는 한 번에 전부 처리)
+- 현재 서비스 테스트는 인메모리 저장소를 사용하고 컨트롤러 테스트는 서비스를 모킹합니다. 실제 MySQL 저장·조회 검증으로 볼 수 없습니다.
+- UTC 변환의 DB 왕복, `NULL`, 대소문자 키 구분, 시각 정밀도를 통합 테스트로 확인할 필요가 있습니다.
+- 저장 전 마이크로초 절단과 동시 접속 횟수 검증을 검토합니다.
+- 정리 쿼리와 소프트 삭제는 [스케줄러 설계안](스케줄러-사용-및-구성-방식)의 미구현 항목입니다.
