@@ -6,7 +6,7 @@
 
 Brevlet의 8자리 단축 키는 서비스가 저장 전에 생성합니다. 이 때문에 방금 만든 엔티티에도 이미 문자열 `@Id`가 있습니다. 현재처럼 `@Version`이 없는 엔티티를 Spring Data JPA의 기본 `save()`에 넘기면, ID가 있으므로 `merge()` 경로를 탑니다. 같은 키의 행이 있으면 새 요청의 목적지와 만료 시각, 초기 조회 수 0이 기존 링크에 반영될 수 있습니다. `saveAndFlush()`로 바꿔도 신규 여부를 판단하는 규칙은 같습니다.
 
-| 대화에서 검토한 방법 | 선택할 때 고려한 점 |
+| 검토한 방법 | 선택할 때 고려한 점 |
 |---|---|
 | 서비스에서 `existsById()`를 확인하고 저장 | 두 요청이 같은 키를 조회하면 둘 다 빈 결과를 볼 수 있습니다. 일반 조회와 저장을 트랜잭션으로 묶어도 먼저 조회한 요청이 그 키를 예약하지는 않습니다. |
 | `Persistable.isNew()`와 `saveAndFlush()` 사용 | 직접 할당한 ID로도 INSERT를 선택하게 할 수 있습니다. 엔티티가 생성 직후인지, 이미 저장·조회됐는지 추적하는 상태가 추가됩니다. |
@@ -62,6 +62,25 @@ long updatedRows = jpaShortenUrlRepository.update((root, update, builder) -> {
 
 인메모리 구현에서는 `computeIfPresent()` 안에서 기존 횟수에 1을 더한 `ShortenUrl`을 만들어 교체합니다. 같은 키의 현재 값을 읽고 교체하는 과정이 하나의 맵 연산이 됩니다.
 
+### 조회 수 증가식을 LINQ처럼 읽히게 쓸 수 있을까?
+
+EF Core에서는 `Where`에서 어느 링크를 바꿀지 먼저 읽고, `ExecuteUpdateAsync`에서 그 링크의 어느 값을 바꿀지 읽을 수 있습니다. 조회 수에 1을 더한다는 뜻도 평소 쓰던 C# 식으로 표현합니다. [EF Core의 ExecuteUpdate](https://learn.microsoft.com/en-us/ef/core/saving/execute-insert-update-delete)
+
+```csharp
+await db.ShortenUrls
+    .Where(link => link.ShortenUrlKey == key)
+    .ExecuteUpdateAsync(update => update.SetProperty(
+        link => link.RedirectCount, link => link.RedirectCount + 1));
+```
+
+Brevlet에서도 중요하게 본 점은 두 가지였습니다. 필드 이름이나 타입이 바뀌면 컴파일할 때 알아차릴 수 있어야 하고, 코드를 위에서 아래로 읽을 때 **어떤 링크의 값을 바꾸는지**가 먼저 보여야 했습니다. JPQL은 증가식을 짧게 쓸 수 있지만 속성 이름을 쿼리 문자열에 적어야 합니다.
+
+현재 구현은 Spring Data JPA 4.1의 `Expressions.path(root, ShortenUrlEntity::getRedirectCount)`로 첫 번째 요구를 충족합니다. getter의 반환 타입으로 `Path<Long>`이 정해져 필드명 문자열과 타입을 따로 적을 필요가 없습니다. JPA 정적 메타모델의 `ShortenUrlEntity_.redirectCount`로도 타입을 확인할 수 있지만, getter 참조는 메타모델 생성 설정 없이 쓸 수 있습니다. [Spring Data JPA Expressions API](https://docs.spring.io/spring-data/jpa/reference/api/java/org/springframework/data/jpa/criteria/Expressions.html)
+
+읽는 순서에는 아쉬움이 남았습니다. EF Core는 C# 람다의 식 트리에서 `link.RedirectCount + 1`을 해석합니다. 위의 JPA 코드에서는 `builder.sum(count, 1L)`로 DB가 계산할 식을 만들고, 마지막에 반환하는 `builder.equal(...)`이 갱신 대상을 정합니다. 조건을 앞에서 변수로 빼더라도 마지막 줄의 반환값까지 읽어야 갱신 범위를 알 수 있습니다.
+
+조건을 먼저 읽는 방식으로는 두 대안을 검토했습니다. 표준 `CriteriaUpdate`를 직접 구성하면 `update.where(조건).set(속성, 증가식)` 순서로 쓸 수 있고, 조건과 덧셈은 같은 `CriteriaBuilder`로 표현합니다. Querydsl JPA에서는 `.where(link.shortenUrlKey.eq(key)).set(link.redirectCount, link.redirectCount.add(1L)).execute()`로 이어 쓸 수 있지만, 의존성과 Q 타입 생성 설정이 추가됩니다. 현재 조회 수 갱신에는 프로젝트에 이미 있는 `JpaSpecificationExecutor.update()`와 getter 참조를 사용했습니다.
+
 ## 기존 MySQL 테이블과 도메인 모델은 어떻게 유지했나?
 
 도메인 모델 `ShortenUrl`은 만료 여부를 판단하고, 별도의 `ShortenUrlEntity`가 기존 `shorten_urls`에 매핑됩니다. 저장 시 `from()`이 도메인을 엔티티로 바꾸고, 조회 시 `findById(key).map(ShortenUrlEntity::toDomain)`이 `ShortenUrl.restore()`로 누적 횟수까지 복원합니다.
@@ -78,6 +97,14 @@ long updatedRows = jpaShortenUrlRepository.update((root, update, builder) -> {
 | `h2` (기본) | 메모리 DB에 `schema-h2.sql`을 실행한 후 JPA 매핑을 검사합니다. 외부 DB 없이 실제 DB 저장소를 실행할 수 있습니다. |
 | `mysql` | 공통 `spring.sql.init.mode=never`를 사용합니다. 빈 DB에는 `schema.sql`을 한 번 적용하고, 기존 DB에서는 준비된 테이블로 시작합니다. |
 | `test` | DataSource 자동 설정을 제외하고 자바 맵 기반 `InMemoryShortenUrlRepository`를 사용합니다. |
+
+### H2 테이블도 엔티티에서 생성할 수 있을까?
+
+H2용 SQL과 엔티티에 같은 컬럼을 두 번 정의하다 보니, 엔티티만으로 테스트 DB를 만들 수 있는지도 검토했습니다. 현재 엔티티에는 8자리 키와 길이 2,048의 URL뿐 아니라 `@Table(indexes = …)`로 지정한 만료 시각 인덱스와 `@Column(secondPrecision = 6)`로 지정한 마이크로초 정밀도까지 들어 있습니다.
+
+엔티티에서 생성하려면 **H2 프로필에만** `spring.jpa.hibernate.ddl-auto=create-drop`을 설정하고, H2의 SQL 초기화 설정을 제거해 공통값 `spring.sql.init.mode=never`를 적용하면 됩니다. 그러면 Hibernate가 시작할 때 테이블과 인덱스를 만들고 종료할 때 삭제합니다. MySQL에는 공통 설정인 `validate`가 적용됩니다. [Spring Boot 데이터베이스 초기화 문서](https://docs.spring.io/spring-boot/4.1/how-to/data-initialization.html)
+
+두 방식으로 확인하는 내용은 조금 다릅니다. 자동 생성은 **현재 엔티티로 만든 테이블에 저장하고 다시 읽을 수 있는지**를 검증합니다. 현재 프로젝트처럼 `schema-h2.sql`을 먼저 적용하면 **별도로 정의한 H2 테이블에서 같은 매핑이 동작하는지**도 확인할 수 있습니다. 실제 MySQL의 `ascii_bin` 비교 동작은 MySQL에서 확인해야 합니다.
 
 ## 무엇을 테스트로 확인했나?
 
