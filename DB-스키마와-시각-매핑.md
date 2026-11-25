@@ -1,6 +1,6 @@
 ## 목표
 
-`ShortenUrl`을 Spring JDBC로 저장하고 조회하며, 도메인의 `Instant`와 MySQL `DATETIME(6)` 사이의 UTC 변환 규칙을 명시합니다.
+이 문서는 JPA 전환 전 Spring JDBC 구현을 기준으로 작성했습니다. MySQL 스키마와 UTC 변환 규칙은 전환 후에도 유지합니다. 아래의 JDBC 코드, 프로필, 검증 범위는 당시 기록이며, 현재 엔티티 매핑과 H2·MySQL 설정은 [JPA 전환 기록](JPA-전환-기록)에서 확인할 수 있습니다.
 
 ## 1. 현재 스키마
 
